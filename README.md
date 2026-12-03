@@ -64,7 +64,7 @@ A reviewer can open any lead, edit its fields, and **Approve** (status `APPROVED
 | Billing bug, no email | `NEEDS_REVIEW` (`SUPPORT`) |
 | Rohan / Acme Logistics (the request example in the task) | `NEEDS_REVIEW`: `acmelogistics.io` does not exist (NXDOMAIN), so the domain cannot be verified. This is the intended behaviour for a failed lookup. |
 
-If the Gemini free tier is overloaded, a lead is not lost: it is saved as `NEEDS_REVIEW` with confidence 0 and the trace shows the provider error.
+If the Gemini free tier is overloaded, a lead is not lost: it is saved as `NEEDS_REVIEW` with confidence 0 and the trace shows the provider error. A slow model is raced against a backup model, and re-sending the same text after about 30 seconds re-runs a failed extraction on the same lead.
 
 ## API
 

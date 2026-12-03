@@ -18,6 +18,10 @@ from app.models.schemas import NULLABLE_FIELDS, Extracted
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 LLM_TIMEOUT = 8.0
+# If the chosen model has not answered after this long, start the same request on another
+# model at the same time and use whichever answers first. Gemini's free tier often stalls
+# instead of failing fast; waiting out the full timeout before switching wasted 8s per try.
+HEDGE_AFTER = 3.0
 MAX_ATTEMPTS = 2  # first try + one repair/retry
 MAX_RAW_CHARS = 8000  # cap what we send to the model
 
@@ -266,6 +270,60 @@ async def _call_gemini(client: httpx.AsyncClient, body: dict, model: str) -> str
         raise LLMCallError(f"no usable candidate in response (feedback={block})") from e
 
 
+async def _one_call(client: httpx.AsyncClient, body: dict, model: str) -> str:
+    await limiter.acquire(model)
+    return await _call_gemini(client, body, model)
+
+
+async def _hedged_call(
+    client: httpx.AsyncClient, body: dict, models: list[str], model: str, trace: list[dict], attempt: int
+) -> tuple[str, str]:
+    """Call `model`; if it is slow, race a second model against it. Returns (text, model_used).
+
+    Raises LLMCallError when every leg that was started has failed. A call that answers (or
+    fails) within HEDGE_AFTER behaves exactly as before, so the normal path costs nothing extra.
+    """
+    primary = asyncio.ensure_future(_one_call(client, body, model))
+    done, _ = await asyncio.wait({primary}, timeout=HEDGE_AFTER)
+    if done:
+        return await primary, model  # fast answer, or a fast LLMCallError for the retry logic
+    alternatives = [m for m in models if m != model and m not in limiter.dead]
+    if not alternatives:
+        return await primary, model
+    backup_model = limiter.pick_model(alternatives)
+    backup = asyncio.ensure_future(_one_call(client, body, backup_model))
+    legs = {primary: model, backup: backup_model}
+    pending = set(legs)
+    errors: list[tuple[str, LLMCallError]] = []
+    try:
+        while pending:
+            finished, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                try:
+                    text = task.result()
+                except LLMCallError as e:
+                    errors.append((legs[task], e))
+                    continue
+                for failed_model, err in errors:  # a leg that failed before the winner answered
+                    trace.append({"step": "llm_attempt", "attempt": attempt, "model": failed_model,
+                                  "ok": False, "error": str(err), "hedged": True})
+                trace.append({"step": "llm_hedge", "attempt": attempt, "slow_model": model,
+                              "backup_model": backup_model, "winner": legs[task]})
+                return text, legs[task]
+        combined = LLMCallError(
+            "; ".join(f"{m}: {e}" for m, e in errors),
+            retryable=any(e.retryable for _, e in errors),
+            kind=errors[0][1].kind,
+        )
+        combined.models = [m for m, _ in errors]  # every model that just failed
+        raise combined
+    finally:
+        for task in legs:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*legs, return_exceptions=True)
+
+
 def _parse_and_validate(text: str) -> dict:
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())  # tolerate markdown fences
     return Extracted.model_validate(json.loads(cleaned)).model_dump()
@@ -283,13 +341,14 @@ async def extract(raw_text: str, source: str, *, client: httpx.AsyncClient | Non
         for attempt in range(1, MAX_ATTEMPTS + 1):
             model = limiter.pick_model(models, avoid=failed_models)
             try:
-                await limiter.acquire(model)
-                text = await _call_gemini(client, _build_request(raw_text, source, previous, error), model)
+                text, model = await _hedged_call(
+                    client, _build_request(raw_text, source, previous, error), models, model, trace, attempt
+                )
             except LLMCallError as e:
                 error, previous = str(e), None  # nothing to repair; retry (on another model if possible)
                 trace.append({"step": "llm_attempt", "attempt": attempt, "model": model, "ok": False, "error": error})
                 if e.kind in ("quota", "unavailable", "gone"):
-                    failed_models.add(model)
+                    failed_models.update(getattr(e, "models", [model]))
                 alternative = any(m != model and m not in limiter.dead for m in models)
                 if not e.retryable or (e.kind == "gone" and not alternative):
                     break

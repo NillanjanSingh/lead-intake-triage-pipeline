@@ -95,7 +95,13 @@ async def ingest_lead(
         lead = claim.lead
         lead_id = lead.id  # read now: rollback() expires the ORM object and a later lazy load would fail
         try:
-            add_event(session, lead_id, "received", {"source": src, "chars": len(text), "external_id": ext})
+            if claim.retried:
+                add_event(session, lead_id, "retried", {
+                    "note": "The earlier attempt ended without usable data; reprocessing after a repeat submission.",
+                    "previous_reason": lead.routing_reason, "source": src, "chars": len(text),
+                })
+            else:
+                add_event(session, lead_id, "received", {"source": src, "chars": len(text), "external_id": ext})
 
             result = await extractor(text, src)
             for item in result.trace:
