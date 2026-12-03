@@ -6,12 +6,21 @@ import LeadTable from './components/LeadTable'
 import LeadDrawer from './components/LeadDrawer'
 import CsvUpload from './components/CsvUpload'
 import SettingsPanel from './components/SettingsPanel'
+import ThemeToggle from './components/ThemeToggle'
 
 const EMPTY: LeadList = {
   leads: [],
   counts: { ALL: 0, PENDING: 0, AUTO_QUALIFIED: 0, NEEDS_REVIEW: 0, APPROVED: 0, REJECTED: 0 },
   filter: 'ALL',
 }
+
+const STATS: { id: Filter; label: string }[] = [
+  { id: 'ALL', label: 'Total leads' },
+  { id: 'AUTO_QUALIFIED', label: 'Auto-qualified' },
+  { id: 'NEEDS_REVIEW', label: 'Needs review' },
+  { id: 'APPROVED', label: 'Approved' },
+  { id: 'REJECTED', label: 'Rejected' },
+]
 
 export default function App() {
   const [filter, setFilter] = useState<Filter>('ALL')
@@ -47,8 +56,14 @@ export default function App() {
   return (
     <>
       <header className="top">
-        <h1>Lead Triage</h1>
-        <span className="muted">Messy inbound → structured, verified, routed</span>
+        <div className="brand">
+          <span className="logo" aria-hidden="true">⌁</span>
+          <div>
+            <h1>Lead Triage</h1>
+            <span className="muted small">Messy inbound → structured, verified, routed</span>
+          </div>
+        </div>
+        <ThemeToggle />
       </header>
       {waking && (
         <div className="banner" role="status">
@@ -56,6 +71,14 @@ export default function App() {
         </div>
       )}
       {loadError && !waking && <div className="banner warn" role="alert">{loadError}</div>}
+      <section className="stats" aria-label="Lead totals">
+        {STATS.map((t) => (
+          <button key={t.id} className={`stat stat-${t.id}${filter === t.id ? ' active' : ''}`} onClick={() => setFilter(t.id)}>
+            <span className="stat-n">{data.counts[t.id] ?? 0}</span>
+            <span className="stat-l">{t.label}</span>
+          </button>
+        ))}
+      </section>
       <main>
         <div className="side">
           <LeadForm onDone={refresh} />
