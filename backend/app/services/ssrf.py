@@ -45,12 +45,17 @@ class UnsafeURLError(Exception):
     """The URL (or a redirect target) points somewhere we refuse to fetch."""
 
 
+class HostNotResolvableError(UnsafeURLError):
+    """The hostname has no DNS records (not a security block, just a dead name)."""
+
+
 @dataclass
 class SafeResponse:
     status_code: int
     final_url: str
     body: bytes
     truncated: bool
+    note: str | None = None  # set when a later redirect hop failed to connect
 
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
@@ -70,7 +75,7 @@ async def resolve_host(host: str, port: int) -> list[str]:
     try:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
-        raise UnsafeURLError(f"DNS resolution failed for {host}: {e}") from e
+        raise HostNotResolvableError(f"DNS resolution failed for {host}: {e}") from e
     return sorted({info[4][0] for info in infos})
 
 
@@ -123,10 +128,22 @@ async def safe_get(
 
     async def _run() -> SafeResponse:
         current = url
+        last_redirect: SafeResponse | None = None
         for _ in range(max_redirects + 1):
             await assert_safe_url(current, resolver)
-            async with client.stream("GET", current) as resp:
+            try:
+                stream_cm = client.stream("GET", current)
+                resp = await stream_cm.__aenter__()
+            except httpx.HTTPError as e:
+                if last_redirect is None:
+                    raise
+                # The site answered (with a redirect) but the target is unreachable:
+                # report what we did see instead of pretending it is down.
+                last_redirect.note = f"redirect target {current} unreachable: {type(e).__name__}"
+                return last_redirect
+            try:
                 if resp.status_code in REDIRECT_STATUSES and resp.headers.get("location"):
+                    last_redirect = SafeResponse(resp.status_code, current, b"", False)
                     current = urljoin(current, resp.headers["location"])
                     continue
                 body = bytearray()
@@ -138,6 +155,8 @@ async def safe_get(
                         truncated = True
                         break
                 return SafeResponse(resp.status_code, current, bytes(body), truncated)
+            finally:
+                await stream_cm.__aexit__(None, None, None)
         raise UnsafeURLError(f"Too many redirects (more than {max_redirects})")
 
     async with asyncio.timeout(total_timeout):

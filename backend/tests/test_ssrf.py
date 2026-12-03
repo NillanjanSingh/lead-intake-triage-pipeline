@@ -176,3 +176,27 @@ def test_total_timeout():
             await safe_get(c, "http://good.test/", resolver=R, total_timeout=0.1)
     with pytest.raises(TimeoutError):
         run(go())
+
+
+def test_unreachable_redirect_target_reports_the_redirect_not_a_failure():
+    def handler(req):
+        if req.url.host == "good.test":
+            return httpx.Response(302, headers={"location": "http://other.test/x"})
+        raise httpx.ConnectError("reset")
+
+    async def go():
+        async with client_with(handler) as c:
+            return await safe_get(c, "http://good.test/", resolver=R)
+    res = run(go())
+    assert res.status_code == 302 and res.final_url == "http://good.test/" and "unreachable" in res.note
+
+
+def test_first_hop_connect_error_still_raises():
+    def handler(req):
+        raise httpx.ConnectError("refused")
+
+    async def go():
+        async with client_with(handler) as c:
+            await safe_get(c, "http://good.test/", resolver=R)
+    with pytest.raises(httpx.ConnectError):
+        run(go())
