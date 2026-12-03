@@ -20,7 +20,8 @@ app = FastAPI(title="Lead Intake & Triage Pipeline", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.frontend_origin],
+    allow_origins=settings.frontend_origins,
+    allow_origin_regex=settings.frontend_origin_regex,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -40,6 +41,18 @@ async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:
         {"error": "internal_error", "message": "Something went wrong on our side. Please retry."},
         status_code=500,
     )
+
+
+@app.get("/", include_in_schema=False)
+def root() -> dict:
+    # What an evaluator sees when they open the bare backend URL.
+    return {
+        "service": "Lead Intake & Triage Pipeline API",
+        "status": "ok",
+        "docs": "/docs",
+        "health": "/health",
+        "ingest": 'POST /api/ingest {"source": "email", "raw_text": "..."}',
+    }
 
 
 @app.get("/health")

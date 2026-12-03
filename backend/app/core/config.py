@@ -21,8 +21,17 @@ def _load_env_file(path: Path) -> None:
 _load_env_file(ENV_FILE)
 
 
+def parse_origins(value: str) -> list[str]:
+    """'https://a.app/, https://b.app' -> ['https://a.app', 'https://b.app'].
+
+    A pasted URL often ends in '/', which would never match the browser's Origin header
+    (origins have no path), so trailing slashes are removed.
+    """
+    return [o.strip().rstrip("/") for o in value.split(",") if o.strip()]
+
+
 def to_async_url(url: str) -> str:
-    """Turn a Neon/libpq URL into a SQLAlchemy asyncpg URL.
+    """Turn a hosted-Postgres (libpq-style) URL into a SQLAlchemy asyncpg URL.
 
     asyncpg rejects libpq-only query params (sslmode, channel_binding), so they
     are dropped here; TLS is enabled separately in the engine's connect_args.
@@ -47,7 +56,10 @@ class Settings:
     ]
     # Minimum spacing between ANY two Gemini calls from this process (shared by all channels).
     gemini_min_interval: float = float(os.getenv("GEMINI_MIN_INTERVAL", "0.35"))
-    frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
+    # Comma-separated list, e.g. "https://app.vercel.app,http://localhost:5173".
+    frontend_origins: list[str] = parse_origins(os.getenv("FRONTEND_ORIGIN", "http://localhost:5173"))
+    # Optional regex for preview deployments, e.g. "https://lead-triage-.*\\.vercel\\.app".
+    frontend_origin_regex: str | None = os.getenv("FRONTEND_ORIGIN_REGEX") or None
 
 
 settings = Settings()

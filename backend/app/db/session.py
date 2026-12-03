@@ -7,15 +7,15 @@ if not settings.async_database_url:
 
 engine = create_async_engine(
     settings.async_database_url,
-    pool_pre_ping=True,  # Neon suspends idle compute; revalidate connections
+    pool_pre_ping=True,  # hosted free tiers drop idle connections; revalidate before use
     pool_recycle=300,
     connect_args={
         "ssl": "require",
-        # Neon's pooled endpoint runs PgBouncer in transaction mode, which
-        # does not support prepared statements.
+        # Managed poolers (PgBouncer in transaction mode) do not support prepared
+        # statements; disabling the cache is harmless on a direct connection.
         "statement_cache_size": 0,
         "prepared_statement_cache_size": 0,
-        "timeout": 30,  # allow time for a suspended Neon compute to wake
+        "timeout": 30,  # allow time for a sleeping database to wake
     },
 )
 

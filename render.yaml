@@ -1,0 +1,21 @@
+# Render Blueprint for the backend API. Secrets are NOT stored here: values marked
+# `sync: false` are typed into the Render dashboard on first deploy.
+services:
+  - type: web
+    name: lead-triage-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.14"
+      - key: DATABASE_URL        # Neon pooled connection string
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: FRONTEND_ORIGIN     # deployed frontend URL(s), comma-separated
+        sync: false
