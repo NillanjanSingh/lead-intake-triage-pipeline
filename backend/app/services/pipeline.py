@@ -8,30 +8,21 @@ NEEDS_REVIEW with the error recorded in the audit trace, never in a crashed requ
 or a lead stuck half-processed.
 """
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Event, Lead
+from app.db.models import Lead
 from app.db.session import SessionLocal
 from app.services import dedup, enrichment, llm, webhook
+from app.services.pipeline_events import add_event
+from app.services.serialize import lead_response  # noqa: F401  (re-exported for callers)
 from app.triage.rules import AUTO_QUALIFIED, NEEDS_REVIEW, triage
 
 VALID_SOURCES = ("email", "form", "dm", "transcript")
 DEFAULT_SOURCE = "form"
 MAX_RAW_TEXT_CHARS = 20_000
 MAX_EXTERNAL_ID_CHARS = 255
-
-EXTRACTED_KEYS = (
-    "contact_name", "email", "company_name", "company_domain", "intent", "urgency",
-    "budget", "summary", "confidence_score", "missing_fields",
-)
-ENRICHMENT_KEYS = (
-    "domain_valid", "is_free_email", "website_live", "website_status_code", "website_title",
-    "enrichment_errors",
-)
-
 
 class InputError(ValueError):
     """The caller sent something we refuse to process. Maps to HTTP 400 / a failed CSV row."""
@@ -74,26 +65,6 @@ def validate_input(source: Any, raw_text: Any, external_id: Any = None) -> tuple
         if ext and len(ext) > MAX_EXTERNAL_ID_CHARS:
             raise InputError("external_id", f"is too long (max {MAX_EXTERNAL_ID_CHARS} characters)")
     return src, text, ext
-
-
-def lead_response(lead: Lead, duplicate: bool = False) -> dict:
-    """The task's response shape for POST /api/ingest."""
-    extracted = lead.extracted or {}
-    enrich = lead.enrichment or {}
-    return {
-        "lead_id": lead.id,
-        "status": lead.status,
-        "duplicate": duplicate,
-        "extracted": {k: extracted.get(k) for k in EXTRACTED_KEYS} if lead.extracted else None,
-        "enrichment": {k: enrich.get(k) for k in ENRICHMENT_KEYS} if lead.enrichment else None,
-        "routing_reason": lead.routing_reason,
-    }
-
-
-def add_event(session: AsyncSession, lead_id: str, step: str, detail: dict | None = None) -> None:
-    # Timestamp set in Python: Postgres now() is frozen for a whole transaction,
-    # which would give every event in one commit the same time.
-    session.add(Event(lead_id=lead_id, step=step, detail=detail, created_at=datetime.now(timezone.utc)))
 
 
 async def ingest_lead(

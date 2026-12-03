@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import ingest
+from app.api import ingest, leads, settings as settings_api
 from app.core.config import settings
 from app.db.init_db import init_db
 
@@ -27,6 +27,8 @@ app.add_middleware(
 
 
 app.include_router(ingest.router)
+app.include_router(settings_api.router)
+app.include_router(leads.router)
 
 
 @app.exception_handler(Exception)

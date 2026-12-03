@@ -4,19 +4,13 @@ import logging
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.api.common import error
 from app.services.pipeline import InputError, ingest_lead, lead_response
 
 log = logging.getLogger("ingest")
 router = APIRouter()
 
 MAX_BODY_BYTES = 256 * 1024  # raw_text is capped at 20k chars; this bounds everything else
-
-
-def error(status: int, code: str, message: str, field: str | None = None) -> JSONResponse:
-    body = {"error": code, "message": message}
-    if field:
-        body["field"] = field
-    return JSONResponse(body, status_code=status)
 
 
 @router.post("/api/ingest")
