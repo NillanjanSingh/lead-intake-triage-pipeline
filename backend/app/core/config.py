@@ -1,6 +1,7 @@
 """Reads configuration from environment variables (and backend/.env if present)."""
 import os
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
@@ -20,8 +21,23 @@ def _load_env_file(path: Path) -> None:
 _load_env_file(ENV_FILE)
 
 
+def to_async_url(url: str) -> str:
+    """Turn a Neon/libpq URL into a SQLAlchemy asyncpg URL.
+
+    asyncpg rejects libpq-only query params (sslmode, channel_binding), so they
+    are dropped here; TLS is enabled separately in the engine's connect_args.
+    """
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    scheme = "postgresql+asyncpg" if parts.scheme in ("postgres", "postgresql") else parts.scheme
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("sslmode", "channel_binding")]
+    return urlunsplit((scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
 class Settings:
     database_url: str = os.getenv("DATABASE_URL", "")
+    async_database_url: str = to_async_url(os.getenv("DATABASE_URL", ""))
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")

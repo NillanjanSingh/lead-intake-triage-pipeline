@@ -1,9 +1,19 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
+from app.db.init_db import init_db
 
-app = FastAPI(title="Lead Intake & Triage Pipeline")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await init_db()
+    yield
+
+
+app = FastAPI(title="Lead Intake & Triage Pipeline", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
