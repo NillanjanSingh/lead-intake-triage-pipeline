@@ -34,7 +34,7 @@ class Lead(Base):
     )
 
     events: Mapped[list["Event"]] = relationship(
-        back_populates="lead", order_by="Event.created_at", cascade="all, delete-orphan"
+        back_populates="lead", order_by="(Event.created_at, Event.id)", cascade="all, delete-orphan"
     )
     deliveries: Mapped[list["WebhookDelivery"]] = relationship(
         back_populates="lead", order_by="WebhookDelivery.created_at", cascade="all, delete-orphan"
