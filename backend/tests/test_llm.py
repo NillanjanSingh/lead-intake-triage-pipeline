@@ -42,6 +42,9 @@ def run_extract(handler, raw=RAW, monkeypatch=None):
 
 def setup_function(_):
     settings.gemini_api_key = "test-key"
+    settings.gemini_fallback_models = []
+    settings.gemini_min_interval = 0
+    llm.limiter.reset()
 
 
 # --- success path -------------------------------------------------------------

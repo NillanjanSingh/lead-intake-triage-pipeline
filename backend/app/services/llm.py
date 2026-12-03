@@ -64,11 +64,75 @@ class ExtractionResult:
 
 
 class LLMCallError(Exception):
-    """Provider-level failure (timeout, HTTP error, blocked, empty response)."""
+    """Provider-level failure (timeout, HTTP error, blocked, empty response).
 
-    def __init__(self, message: str, retryable: bool = True):
+    kind: "quota" (429), "unavailable" (5xx, timeout, network), "gone" (404: model retired),
+          "client" (other 4xx or missing key: the same request fails on every model).
+    """
+
+    def __init__(self, message: str, retryable: bool = True, kind: str = "unavailable"):
         super().__init__(message)
         self.retryable = retryable
+        self.kind = kind
+
+
+MAX_LIMITER_WAIT = 30.0  # never queue a single call longer than this; fall back instead
+DEFAULT_COOLDOWN = 15.0
+MAX_COOLDOWN = 60.0
+
+
+class RateLimiter:
+    """Process-wide pacing for Gemini calls, shared by the form, webhook and CSV channels.
+
+    * spaces call starts by min_interval so a 50-row batch cannot burst
+    * after a 429, that model cools down (Retry-After / retryDelay, else 15s) and callers
+      are steered to a fallback model instead of waiting
+    * models that return 404 (retired) are skipped for the rest of the process
+    Slots are reserved in a synchronous section, so no lock is needed in asyncio.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._next_slot = 0.0
+        self.cooldown: dict[str, float] = {}
+        self.dead: set[str] = set()
+
+    @staticmethod
+    def _now() -> float:
+        return asyncio.get_running_loop().time()
+
+    def pick_model(self, models: list[str], avoid: set[str] = frozenset()) -> str:
+        now = self._now()
+        usable = [m for m in models if m not in self.dead] or list(models)
+
+        def rank(m: str):  # ready models first, then the one that cools down soonest
+            return (max(self.cooldown.get(m, 0.0) - now, 0.0), m in avoid, models.index(m))
+        return min(usable, key=rank)
+
+    def cool_down(self, model: str, seconds: float) -> None:
+        self.cooldown[model] = max(self.cooldown.get(model, 0.0), self._now() + min(seconds, MAX_COOLDOWN))
+
+    async def acquire(self, model: str) -> None:
+        now = self._now()
+        start = max(now, self._next_slot, self.cooldown.get(model, 0.0))
+        if start - now > MAX_LIMITER_WAIT:
+            raise LLMCallError(f"{model} is rate limited for another {start - now:.0f}s", retryable=False, kind="quota")
+        self._next_slot = start + settings.gemini_min_interval
+        if start > now:
+            await asyncio.sleep(start - now)
+
+
+limiter = RateLimiter()
+
+
+def _retry_delay(resp: httpx.Response) -> float:
+    header = resp.headers.get("retry-after", "")
+    if header.replace(".", "", 1).isdigit():
+        return float(header)
+    m = re.search(r'"retryDelay":\s*"(\d+(?:\.\d+)?)s"', resp.text)
+    return float(m.group(1)) if m else DEFAULT_COOLDOWN
 
 
 def fallback_extraction(reason: str) -> dict:
@@ -167,12 +231,12 @@ def _build_request(raw_text: str, source: str, previous: str | None, error: str 
     }
 
 
-async def _call_gemini(client: httpx.AsyncClient, body: dict) -> str:
+async def _call_gemini(client: httpx.AsyncClient, body: dict, model: str) -> str:
     if not settings.gemini_api_key:
-        raise LLMCallError("GEMINI_API_KEY is not configured", retryable=False)
+        raise LLMCallError("GEMINI_API_KEY is not configured", retryable=False, kind="client")
     try:
         resp = await client.post(
-            GEMINI_URL.format(model=settings.gemini_model),
+            GEMINI_URL.format(model=model),
             json=body,
             headers={"x-goog-api-key": settings.gemini_api_key},  # header, so the key never lands in URLs/logs
             timeout=LLM_TIMEOUT,
@@ -182,9 +246,17 @@ async def _call_gemini(client: httpx.AsyncClient, body: dict) -> str:
     except httpx.HTTPError as e:
         raise LLMCallError(f"network error: {type(e).__name__}") from e
     if resp.status_code != 200:
-        # 429 and 5xx may succeed on retry; other 4xx (bad key, retired model, bad request) never will.
-        retryable = resp.status_code == 429 or resp.status_code >= 500
-        raise LLMCallError(f"HTTP {resp.status_code}: {resp.text[:200]}", retryable=retryable)
+        code = resp.status_code
+        msg = f"HTTP {code}: {resp.text[:200]}"
+        if code == 429:  # per-model quota: cool this model down, other models may still have quota
+            limiter.cool_down(model, _retry_delay(resp))
+            raise LLMCallError(msg, kind="quota")
+        if code == 404:  # retired model: never call it again in this process
+            limiter.dead.add(model)
+            raise LLMCallError(msg, kind="gone")
+        if code >= 500:
+            raise LLMCallError(msg, kind="unavailable")
+        raise LLMCallError(msg, retryable=False, kind="client")  # bad key / bad request: no model can fix it
     try:
         data = resp.json()
         candidate = data["candidates"][0]
@@ -205,27 +277,34 @@ async def extract(raw_text: str, source: str, *, client: httpx.AsyncClient | Non
     trace: list[dict] = []
     previous: str | None = None
     error: str | None = None
+    models = [settings.gemini_model, *[m for m in settings.gemini_fallback_models if m != settings.gemini_model]]
+    failed_models: set[str] = set()  # a model that just failed is avoided on the retry if another exists
     try:
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            model = limiter.pick_model(models, avoid=failed_models)
             try:
-                text = await _call_gemini(client, _build_request(raw_text, source, previous, error))
+                await limiter.acquire(model)
+                text = await _call_gemini(client, _build_request(raw_text, source, previous, error), model)
             except LLMCallError as e:
-                error, previous = str(e), None  # nothing to repair; plain retry
-                trace.append({"step": "llm_attempt", "attempt": attempt, "ok": False, "error": error})
-                if not e.retryable:
-                    break  # a retry cannot help; don't burn quota
-                if attempt < MAX_ATTEMPTS:
+                error, previous = str(e), None  # nothing to repair; retry (on another model if possible)
+                trace.append({"step": "llm_attempt", "attempt": attempt, "model": model, "ok": False, "error": error})
+                if e.kind in ("quota", "unavailable", "gone"):
+                    failed_models.add(model)
+                alternative = any(m != model and m not in limiter.dead for m in models)
+                if not e.retryable or (e.kind == "gone" and not alternative):
+                    break
+                if e.kind == "unavailable" and attempt < MAX_ATTEMPTS and not alternative:
                     await asyncio.sleep(0.5)
                 continue
             try:
                 parsed = _parse_and_validate(text)
             except (json.JSONDecodeError, ValidationError, ValueError) as e:
                 error, previous = f"{type(e).__name__}: {str(e)[:300]}", text[:2000]
-                trace.append({"step": "llm_attempt", "attempt": attempt, "ok": False,
+                trace.append({"step": "llm_attempt", "attempt": attempt, "model": model, "ok": False,
                               "error": error, "raw_output": text[:500]})
                 continue
             grounded, notes = ground(parsed, raw_text)
-            trace.append({"step": "llm_attempt", "attempt": attempt, "ok": True, "repaired": attempt > 1})
+            trace.append({"step": "llm_attempt", "attempt": attempt, "model": model, "ok": True, "repaired": attempt > 1})
             if notes:
                 trace.append({"step": "grounding", "nulled": notes})
             return ExtractionResult(grounded, failed=False, trace=trace)

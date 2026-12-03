@@ -7,3 +7,4 @@ pytest==9.2.0
 httpx==0.29.0
 dnspython==2.9.2
 pydantic==2.14.4
+python-multipart==0.0.34

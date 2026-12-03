@@ -40,6 +40,13 @@ class Settings:
     async_database_url: str = to_async_url(os.getenv("DATABASE_URL", ""))
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")
+    # Tried (in order) when the primary model is rate limited, retired or failing. Quota is per model.
+    gemini_fallback_models: list[str] = [
+        m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-3.5-flash-lite").split(",")
+        if m.strip()
+    ]
+    # Minimum spacing between ANY two Gemini calls from this process (shared by all channels).
+    gemini_min_interval: float = float(os.getenv("GEMINI_MIN_INTERVAL", "0.35"))
     frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
 
 
