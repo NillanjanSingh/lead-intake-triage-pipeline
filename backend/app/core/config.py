@@ -39,7 +39,7 @@ class Settings:
     database_url: str = os.getenv("DATABASE_URL", "")
     async_database_url: str = to_async_url(os.getenv("DATABASE_URL", ""))
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
-    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")
     frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")
 
 
